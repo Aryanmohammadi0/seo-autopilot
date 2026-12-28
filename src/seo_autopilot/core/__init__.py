@@ -1,16 +1,27 @@
 from seo_autopilot.core.engine import OptimizationEngine, RunResult
-from seo_autopilot.core.interfaces import LLMProvider, LocaleRuleSet, StoreAdapter
-from seo_autopilot.core.models import RunConfig, SEODiff, SEOMetadata, SEOProposal, StoreItem
+from seo_autopilot.core.interfaces import LLMProvider, LocaleRuleSet, StateStore, StoreAdapter
+from seo_autopilot.core.models import (
+    RunConfig,
+    RunRecord,
+    SEODiff,
+    SEOMetadata,
+    SEOProposal,
+    SnapshotRecord,
+    StoreItem,
+)
 
 __all__ = [
     "LLMProvider",
     "LocaleRuleSet",
     "OptimizationEngine",
     "RunConfig",
+    "RunRecord",
     "RunResult",
     "SEODiff",
     "SEOMetadata",
     "SEOProposal",
+    "SnapshotRecord",
+    "StateStore",
     "StoreAdapter",
     "StoreItem",
 ]

@@ -4,7 +4,7 @@ import re
 from dataclasses import dataclass
 
 from seo_autopilot.core.models import SEOMetadata
-from seo_autopilot.locales.en import validate_seo_metadata
+from seo_autopilot.locales._common import validate_seo_metadata
 
 _ZWNJ = "\u200c"
 

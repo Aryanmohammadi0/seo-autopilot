@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 
+from seo_autopilot.core import StateStore
 from seo_autopilot.core.models import SEODiff, SEOMetadata
 from seo_autopilot.storage import SQLiteStateStore
 
@@ -115,3 +116,39 @@ class TestSQLiteStateStore:
             pytest.raises(sqlite3.IntegrityError),
         ):
             store.save_snapshot("nonexistent-run", "woocommerce", _make_diff(), applied=True)
+
+    def test_protocol_compliance(self) -> None:
+        with SQLiteStateStore(":memory:") as store:
+            assert isinstance(store, StateStore)
+
+    def test_mark_rolled_back_ignores_dry_run_and_preserves_existing_timestamp(self) -> None:
+        with SQLiteStateStore(":memory:") as store:
+            run_id = store.create_run(platform="woocommerce", locale="en", dry_run=False)
+            store.save_snapshot(run_id, "woocommerce", _make_diff("dry-item"), applied=False)
+            store.save_snapshot(run_id, "woocommerce", _make_diff("live-item"), applied=True)
+
+            store.mark_rolled_back(run_id, "dry-item")
+            dry_row = store._conn.execute(
+                "SELECT rolled_back_at FROM snapshots WHERE run_id = ? AND item_id = ?",
+                (run_id, "dry-item"),
+            ).fetchone()
+            assert dry_row is not None
+            assert dry_row["rolled_back_at"] is None
+
+            store.mark_rolled_back(run_id, "live-item")
+            first_row = store._conn.execute(
+                "SELECT rolled_back_at FROM snapshots WHERE run_id = ? AND item_id = ?",
+                (run_id, "live-item"),
+            ).fetchone()
+            assert first_row is not None
+            first_rolled_back_at = first_row["rolled_back_at"]
+            assert first_rolled_back_at is not None
+
+            # Calling mark_rolled_back again must not overwrite the original timestamp.
+            store.mark_rolled_back(run_id, "live-item")
+            second_row = store._conn.execute(
+                "SELECT rolled_back_at FROM snapshots WHERE run_id = ? AND item_id = ?",
+                (run_id, "live-item"),
+            ).fetchone()
+            assert second_row is not None
+            assert second_row["rolled_back_at"] == first_rolled_back_at

@@ -116,6 +116,26 @@ class TestOpenAICompatibleLLMProvider:
         assert proposal.metadata.focus_keyword is None
         assert "response_format" not in client.completions.calls[0]
 
+    def test_null_rationale_coerced_to_empty_string(self) -> None:
+        payload = json.dumps(
+            {
+                "meta_title": "Apple 20W USB-C Charger for iPhone 16",
+                "meta_description": (
+                    "Compact Apple 20W USB-C charger delivering fast everyday power "
+                    "for iPhone 16 devices."
+                ),
+                "focus_keyword": "Apple 20W charger",
+                "rationale": None,
+            }
+        )
+        client = _FakeOpenAIClient([_chat_response(payload)])
+        provider = OpenAICompatibleLLMProvider(client=client)
+
+        proposal = provider.generate_seo(_make_item(), EnglishLocaleRules())
+
+        assert proposal.rationale == ""
+        assert proposal.metadata.meta_title == "Apple 20W USB-C Charger for iPhone 16"
+
     def test_prompt_sanitizes_html_truncates_description_and_uses_dynamic_rule_limits(self) -> None:
         long_html_description = (
             "<div><h2>Overview</h2><p>High-grade &amp; durable charger.</p>"

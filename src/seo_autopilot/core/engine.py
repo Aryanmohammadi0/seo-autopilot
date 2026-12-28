@@ -4,9 +4,8 @@ from datetime import UTC, datetime, timedelta
 
 from pydantic import BaseModel, Field
 
-from seo_autopilot.core.interfaces import LLMProvider, LocaleRuleSet, StoreAdapter
+from seo_autopilot.core.interfaces import LLMProvider, LocaleRuleSet, StateStore, StoreAdapter
 from seo_autopilot.core.models import RunConfig, SEODiff, SEOMetadata, StoreItem
-from seo_autopilot.storage.sqlite import SQLiteStateStore
 
 
 class RunResult(BaseModel):
@@ -33,7 +32,7 @@ class OptimizationEngine:
         adapter: StoreAdapter,
         llm: LLMProvider,
         rules: LocaleRuleSet,
-        store: SQLiteStateStore,
+        store: StateStore,
     ) -> None:
         self.adapter = adapter
         self.llm = llm

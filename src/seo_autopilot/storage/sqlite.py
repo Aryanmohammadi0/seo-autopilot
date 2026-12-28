@@ -6,9 +6,7 @@ from pathlib import Path
 from types import TracebackType
 from uuid import uuid4
 
-from pydantic import AwareDatetime, BaseModel
-
-from seo_autopilot.core.models import SEODiff, SEOMetadata
+from seo_autopilot.core.models import RunRecord, SEODiff, SEOMetadata, SnapshotRecord
 
 _SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS runs (
@@ -47,32 +45,6 @@ def _utc_now_iso() -> str:
 
 def _parse_utc(value: str) -> datetime:
     return datetime.fromisoformat(value).astimezone(UTC)
-
-
-class RunRecord(BaseModel):
-    """Persisted metadata for a single optimization run."""
-
-    id: str
-    platform: str
-    locale: str
-    dry_run: bool
-    created_at: AwareDatetime
-
-
-class SnapshotRecord(BaseModel):
-    """Persisted before/after SEO snapshot for a single item in a run."""
-
-    id: int
-    run_id: str
-    platform: str
-    item_id: str
-    url: str
-    before: SEOMetadata
-    after: SEOMetadata
-    rationale: str
-    applied: bool
-    rolled_back_at: AwareDatetime | None = None
-    created_at: AwareDatetime
 
 
 class SQLiteStateStore:

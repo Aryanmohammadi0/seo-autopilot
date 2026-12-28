@@ -10,7 +10,7 @@ from pydantic import BaseModel, ValidationError
 
 from seo_autopilot.core.interfaces import LocaleRuleSet
 from seo_autopilot.core.models import SEOMetadata, SEOProposal, StoreItem
-from seo_autopilot.locales.en import HTML_TAG_RE
+from seo_autopilot.locales._common import HTML_TAG_RE
 
 _MAX_DESCRIPTION_CHARS = 1500
 _MARKDOWN_FENCE_RE = re.compile(r"^```(?:json)?\s*(.*?)\s*```$", re.DOTALL | re.IGNORECASE)
@@ -20,7 +20,7 @@ class _RawSEOOutput(BaseModel):
     meta_title: str
     meta_description: str
     focus_keyword: str | None = None
-    rationale: str = ""
+    rationale: str | None = ""
 
 
 def _sanitize_description(text: str, max_chars: int = _MAX_DESCRIPTION_CHARS) -> str:
@@ -147,7 +147,7 @@ class OpenAICompatibleLLMProvider:
                     focus_keyword=raw.focus_keyword,
                     slug=current_slug,
                 ),
-                rationale=raw.rationale,
+                rationale=raw.rationale or "",
             )
         except ValidationError as exc:
             raise ValueError(f"LLM response failed schema validation: {exc}") from exc

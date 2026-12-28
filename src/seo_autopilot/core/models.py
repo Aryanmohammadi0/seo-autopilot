@@ -105,3 +105,29 @@ class RunConfig(BaseModel):
     cooldown_days: int = Field(default=30, ge=0)
     locale: str = Field(default="en", min_length=1)
     max_items: int | None = Field(default=None, ge=1)
+
+
+class RunRecord(BaseModel):
+    """Persisted metadata for a single optimization run."""
+
+    id: str
+    platform: str
+    locale: str
+    dry_run: bool
+    created_at: AwareDatetime
+
+
+class SnapshotRecord(BaseModel):
+    """Persisted before/after SEO snapshot for a single item in a run."""
+
+    id: int
+    run_id: str
+    platform: str
+    item_id: str
+    url: str
+    before: SEOMetadata
+    after: SEOMetadata
+    rationale: str
+    applied: bool
+    rolled_back_at: AwareDatetime | None = None
+    created_at: AwareDatetime

@@ -1,6 +1,14 @@
+from datetime import datetime
 from typing import Protocol, runtime_checkable
 
-from seo_autopilot.core.models import SEOMetadata, SEOProposal, StoreItem
+from seo_autopilot.core.models import (
+    RunRecord,
+    SEODiff,
+    SEOMetadata,
+    SEOProposal,
+    SnapshotRecord,
+    StoreItem,
+)
 
 
 @runtime_checkable
@@ -34,3 +42,26 @@ class LLMProvider(Protocol):
     """Provider interface for generating SEO metadata for a store item."""
 
     def generate_seo(self, item: StoreItem, locale_rules: LocaleRuleSet) -> SEOProposal: ...
+
+
+@runtime_checkable
+class StateStore(Protocol):
+    """Persistence interface for optimization runs and rollback snapshots."""
+
+    def create_run(self, platform: str, locale: str, dry_run: bool) -> str: ...
+
+    def get_run(self, run_id: str) -> RunRecord | None: ...
+
+    def save_snapshot(
+        self,
+        run_id: str,
+        platform: str,
+        diff: SEODiff,
+        applied: bool,
+    ) -> None: ...
+
+    def get_last_applied_at(self, platform: str, item_id: str) -> datetime | None: ...
+
+    def get_run_snapshots(self, run_id: str) -> list[SnapshotRecord]: ...
+
+    def mark_rolled_back(self, run_id: str, item_id: str) -> None: ...

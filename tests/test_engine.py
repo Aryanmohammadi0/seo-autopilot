@@ -43,9 +43,11 @@ class FakeStoreAdapter:
         self._items = {item.external_id: item.model_copy(deep=True) for item in items}
         self._order = [item.external_id for item in items]
         self.failing_update_ids = set(failing_update_ids or set())
+        self.fetch_limits: list[int | None] = []
         self.update_calls: list[tuple[str, SEOMetadata]] = []
 
     def fetch_items(self, limit: int | None = None) -> list[StoreItem]:
+        self.fetch_limits.append(limit)
         ids = self._order if limit is None else self._order[:limit]
         return [self._items[item_id].model_copy(deep=True) for item_id in ids]
 
@@ -375,3 +377,17 @@ class TestOptimizationEngine:
             adapter.failing_update_ids.clear()
             assert engine.rollback(run_result.run_id) == 1
             assert engine.rollback(run_result.run_id) == 0
+
+    def test_max_items_forwarded_to_adapter_fetch_items(self) -> None:
+        items = [_make_item("p1"), _make_item("p2"), _make_item("p3")]
+        adapter = FakeStoreAdapter(items)
+        llm = FakeLLMProvider(_default_proposal)
+        rules = FakeLocaleRules(locale_code="en")
+
+        with SQLiteStateStore(":memory:") as store:
+            engine = OptimizationEngine(adapter=adapter, llm=llm, rules=rules, store=store)
+            result = engine.run(RunConfig(dry_run=True, locale="en", max_items=2))
+
+        assert adapter.fetch_limits == [2]
+        assert result.scanned == 2
+        assert [diff.item_id for diff in result.diffs] == ["p1", "p2"]
