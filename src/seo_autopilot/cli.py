@@ -6,6 +6,7 @@ from typing import Annotated, Any, Literal, cast
 import httpx
 import typer
 from rich.console import Console
+from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
 
@@ -154,7 +155,7 @@ def _render_run_result(result: RunResult, console: Console) -> None:
 
 
 def _exit_with_error(exc: Exception) -> None:
-    Console(stderr=True).print(f"[bold red]Error:[/bold red] {exc}")
+    Console(stderr=True).print(f"[bold red]Error:[/bold red] {escape(str(exc))}")
     raise typer.Exit(code=1) from exc
 
 
@@ -198,13 +199,13 @@ def run(
     try:
         rules = get_locale_rules(locale)
         db_path = db if db is not None else get_default_db_path(env_file=env_file)
+        llm = _build_llm_provider(env_file=env_file)
         adapter = _build_store_adapter(
             platform,
             locale=rules.locale_code,
             seo_plugin=seo_plugin,
             env_file=env_file,
         )
-        llm = _build_llm_provider(env_file=env_file)
         config = RunConfig(
             dry_run=not apply,
             cooldown_days=cooldown_days,

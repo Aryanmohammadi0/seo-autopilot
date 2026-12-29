@@ -152,6 +152,8 @@ class WooCommerceAdapter:
         cleaned_id = item_id.strip()
         if not cleaned_id:
             raise ValueError("item_id must not be empty.")
+        if any(char in cleaned_id for char in ("/", "\\", "?", "#")) or ".." in cleaned_id:
+            raise ValueError(f"Invalid item_id '{item_id}': contains path/URL-unsafe characters.")
 
         payload = {
             "meta_data": [

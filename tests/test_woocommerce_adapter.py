@@ -384,6 +384,29 @@ class TestWooCommerceUpdateAndErrors:
         finally:
             client.close()
 
+    @pytest.mark.parametrize(
+        "bad_item_id",
+        ["42/extra", "42\\extra", "42?force=true", "42#section", "../orders", "42..43"],
+    )
+    def test_update_seo_rejects_path_unsafe_item_id(self, bad_item_id: str) -> None:
+        called = False
+
+        def handler(_request: httpx.Request) -> httpx.Response:
+            nonlocal called
+            called = True
+            return httpx.Response(200, json={})
+
+        adapter, client = _make_adapter(handler)
+        try:
+            with pytest.raises(ValueError, match="path/URL-unsafe"):
+                adapter.update_seo(
+                    bad_item_id,
+                    SEOMetadata(meta_title="Title", meta_description="Description"),
+                )
+            assert called is False
+        finally:
+            client.close()
+
     @pytest.mark.parametrize("status_code", [401, 404, 500])
     def test_http_errors_raise_status_error(self, status_code: int) -> None:
         adapter, client = _make_adapter(

@@ -179,18 +179,38 @@ class TestRunAndRollbackCommands:
         assert "missing-run-id" in result.output
         assert "Traceback" not in result.output
 
-    def test_run_missing_env_vars_exits_cleanly_listing_names(
+    def test_run_missing_openai_key_fails_before_building_store_adapter(
         self,
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        for var in (
-            "WC_BASE_URL",
-            "WC_CONSUMER_KEY",
-            "WC_CONSUMER_SECRET",
-            "OPENAI_API_KEY",
-        ):
+        monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+        monkeypatch.setattr(
+            cli,
+            "_build_store_adapter",
+            lambda *_a, **_kw: pytest.fail(
+                "_build_store_adapter must not be called when LLM config fails"
+            ),
+        )
+
+        missing_env = tmp_path / "does-not-exist.env"
+        result = runner.invoke(
+            cli.app,
+            ["run", "--env-file", str(missing_env), "--db", str(tmp_path / "state.db")],
+        )
+
+        assert result.exit_code == 1
+        assert "OPENAI_API_KEY" in result.output
+        assert "Traceback" not in result.output
+
+    def test_run_missing_wc_env_vars_exits_cleanly_listing_names(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        for var in ("WC_BASE_URL", "WC_CONSUMER_KEY", "WC_CONSUMER_SECRET"):
             monkeypatch.delenv(var, raising=False)
+        monkeypatch.setenv("OPENAI_API_KEY", "sk-test-placeholder")
 
         missing_env = tmp_path / "does-not-exist.env"
         result = runner.invoke(
@@ -204,6 +224,23 @@ class TestRunAndRollbackCommands:
         assert "WC_CONSUMER_SECRET" in result.output
         assert "Traceback" not in result.output
 
+    def test_error_message_escapes_rich_markup_brackets(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        def _boom(**_kw: object) -> object:
+            raise ValueError("Upstream [400] error: [invalid_token]")
+
+        monkeypatch.setattr(cli, "_build_llm_provider", _boom)
+
+        result = runner.invoke(cli.app, ["run", "--db", str(tmp_path / "state.db")])
+
+        assert result.exit_code == 1
+        assert "[400]" in result.output
+        assert "[invalid_token]" in result.output
+        assert "Traceback" not in result.output
+
     @pytest.mark.parametrize(
         "args",
         [
@@ -213,7 +250,12 @@ class TestRunAndRollbackCommands:
             ["demo", "--locale", "de"],
         ],
     )
-    def test_invalid_locale_or_platform_returns_exit_code_1(self, args: list[str]) -> None:
+    def test_invalid_locale_or_platform_returns_exit_code_1(
+        self,
+        args: list[str],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setenv("OPENAI_API_KEY", "sk-test-placeholder")
         result = runner.invoke(cli.app, args)
 
         assert result.exit_code == 1
