@@ -14,7 +14,13 @@ dependencies = [
     "openai>=1.0",
     "pydantic>=2.0",
     "pydantic-settings",
+    "python-dotenv>=1.2.5",
+    "rich>=15.0.0",
+    "typer>=0.31.0",
 ]
+
+[project.scripts]
+seo-autopilot = "seo_autopilot.cli:main"
 
 [dependency-groups]
 dev = [
