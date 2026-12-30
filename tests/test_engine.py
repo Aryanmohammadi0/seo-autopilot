@@ -391,3 +391,60 @@ class TestOptimizationEngine:
         assert adapter.fetch_limits == [2]
         assert result.scanned == 2
         assert [diff.item_id for diff in result.diffs] == ["p1", "p2"]
+
+    def test_mid_batch_crash_records_pending_snapshot_and_rollback_restores_both(self) -> None:
+        orig_1 = SEOMetadata(meta_title="Orig 1", meta_description="Orig desc 1", slug="p1")
+        orig_2 = SEOMetadata(meta_title="Orig 2", meta_description="Orig desc 2", slug="p2")
+        orig_3 = SEOMetadata(meta_title="Orig 3", meta_description="Orig desc 3", slug="p3")
+        items = [
+            _make_item("p1", meta_title="Orig 1", meta_description="Orig desc 1", slug="p1"),
+            _make_item("p2", meta_title="Orig 2", meta_description="Orig desc 2", slug="p2"),
+            _make_item("p3", meta_title="Orig 3", meta_description="Orig desc 3", slug="p3"),
+        ]
+
+        class _CrashingMidUpdateAdapter(FakeStoreAdapter):
+            def __init__(self, store_items: list[StoreItem]) -> None:
+                super().__init__(store_items, platform_name="woocommerce")
+                self.crash_on_p2 = True
+
+            def update_seo(self, item_id: str, metadata: SEOMetadata) -> None:
+                super().update_seo(item_id, metadata)
+                if item_id == "p2" and self.crash_on_p2:
+                    # Simulate process crash AFTER remote CMS committed item 2.
+                    raise SystemExit(137)
+
+        adapter = _CrashingMidUpdateAdapter(items)
+        llm = FakeLLMProvider(_default_proposal)
+        rules = FakeLocaleRules(locale_code="en")
+
+        with SQLiteStateStore(":memory:") as store:
+            engine = OptimizationEngine(adapter=adapter, llm=llm, rules=rules, store=store)
+            with pytest.raises(SystemExit):
+                engine.run(RunConfig(dry_run=False, cooldown_days=30, locale="en"))
+
+            run_row = store._conn.execute("SELECT id FROM runs LIMIT 1").fetchone()
+            assert run_row is not None
+            run_id = run_row["id"]
+
+            # p1 was committed as applied; p2 was durably written as pending before remote PUT.
+            assert adapter.current_seo("p1").meta_title == "Optimized p1"
+            assert adapter.current_seo("p2").meta_title == "Optimized p2"
+            assert adapter.current_seo("p3") == orig_3
+
+            assert store.get_last_applied_at("woocommerce", "p1") is not None
+            assert store.get_last_applied_at("woocommerce", "p2") is None
+
+            snapshots = store.get_run_snapshots(run_id, include_pending=True)
+            assert [(snap.item_id, snap.status) for snap in snapshots] == [
+                ("p1", "applied"),
+                ("p2", "pending"),
+            ]
+
+            # Rollback must restore BOTH applied (p1) and crashed pending (p2) items.
+            adapter.crash_on_p2 = False
+            restored = engine.rollback(run_id)
+            assert restored == 2
+            assert adapter.current_seo("p1") == orig_1
+            assert adapter.current_seo("p2") == orig_2
+            assert adapter.current_seo("p3") == orig_3
+            assert engine.rollback(run_id) == 0

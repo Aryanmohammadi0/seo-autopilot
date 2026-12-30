@@ -1,4 +1,5 @@
 from datetime import UTC, datetime
+from typing import Literal
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, computed_field, field_validator
 
@@ -117,6 +118,9 @@ class RunRecord(BaseModel):
     created_at: AwareDatetime
 
 
+SnapshotStatus = Literal["dry_run", "pending", "applied", "failed", "rolled_back"]
+
+
 class SnapshotRecord(BaseModel):
     """Persisted before/after SEO snapshot for a single item in a run."""
 
@@ -129,5 +133,6 @@ class SnapshotRecord(BaseModel):
     after: SEOMetadata
     rationale: str
     applied: bool
+    status: SnapshotStatus = "applied"
     rolled_back_at: AwareDatetime | None = None
     created_at: AwareDatetime

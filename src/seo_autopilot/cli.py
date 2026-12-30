@@ -1,7 +1,8 @@
 from __future__ import annotations
 
+from contextlib import AbstractContextManager, ExitStack
 from pathlib import Path
-from typing import Annotated, Any, Literal, cast
+from typing import Annotated, Literal, cast
 
 import httpx
 import typer
@@ -20,10 +21,12 @@ from seo_autopilot.core import (
     RunConfig,
     RunResult,
     SEOProposal,
+    StoreAdapter,
     StoreItem,
 )
 from seo_autopilot.demo import DemoLLMProvider, DemoStoreAdapter
 from seo_autopilot.locales import EnglishLocaleRules, get_locale_rules
+from seo_autopilot.reporting import build_run_report, write_json_report
 from seo_autopilot.storage import SQLiteStateStore
 
 app = typer.Typer(
@@ -46,7 +49,7 @@ def _build_store_adapter(
     locale: str,
     seo_plugin: str,
     env_file: Path | None,
-) -> Any:
+) -> StoreAdapter:
     normalized = platform.strip().lower()
     if normalized != "woocommerce":
         raise ValueError(f"Unsupported platform '{platform}'. Supported: woocommerce.")
@@ -193,6 +196,10 @@ def run(
         Path,
         typer.Option("--env-file", help="Optional .env file to load credentials from."),
     ] = Path(".env"),
+    report: Annotated[
+        Path | None,
+        typer.Option("--report", help="Optional path to write a machine-readable JSON report."),
+    ] = None,
 ) -> None:
     """Scan store items, generate SEO improvements, and optionally apply them."""
     console = Console()
@@ -212,11 +219,22 @@ def run(
             locale=rules.locale_code,
             max_items=limit,
         )
-        with SQLiteStateStore(db_path) as store, adapter:
+        with ExitStack() as stack:
+            store = stack.enter_context(SQLiteStateStore(db_path))
+            if isinstance(adapter, AbstractContextManager):
+                stack.enter_context(adapter)
             engine = OptimizationEngine(adapter=adapter, llm=llm, rules=rules, store=store)
             result = engine.run(config)
         _render_run_result(result, console)
-    except (ValueError, httpx.HTTPError) as exc:
+        if report is not None:
+            report_payload = build_run_report(
+                result,
+                platform=adapter.platform_name,
+                locale=rules.locale_code,
+            )
+            written_path = write_json_report(report_payload, report)
+            console.print(f"[bold]JSON report written:[/bold] [cyan]{written_path}[/cyan]")
+    except (ValueError, httpx.HTTPError, OSError) as exc:
         _exit_with_error(exc)
 
 
@@ -250,7 +268,10 @@ def rollback(
             seo_plugin=seo_plugin,
             env_file=env_file,
         )
-        with SQLiteStateStore(db_path) as store, adapter:
+        with ExitStack() as stack:
+            store = stack.enter_context(SQLiteStateStore(db_path))
+            if isinstance(adapter, AbstractContextManager):
+                stack.enter_context(adapter)
             engine = OptimizationEngine(
                 adapter=adapter,
                 llm=_NoOpLLMProvider(),
@@ -262,7 +283,7 @@ def rollback(
             f"[bold green]Rollback complete:[/bold green] restored {restored} item(s) "
             f"for run [cyan]{run_id}[/cyan]."
         )
-    except (ValueError, httpx.HTTPError) as exc:
+    except (ValueError, httpx.HTTPError, OSError) as exc:
         _exit_with_error(exc)
 
 
@@ -283,6 +304,10 @@ def demo(
             help="Immediately roll back after --apply to demonstrate safe recovery.",
         ),
     ] = False,
+    report: Annotated[
+        Path | None,
+        typer.Option("--report", help="Optional path to write a machine-readable JSON report."),
+    ] = None,
 ) -> None:
     """Run a 100% offline end-to-end demo with sample products and Rich diff output."""
     console = Console()
@@ -291,17 +316,27 @@ def demo(
         adapter = DemoStoreAdapter(locale=rules.locale_code)
         llm = DemoLLMProvider()
         config = RunConfig(dry_run=not apply, cooldown_days=30, locale=rules.locale_code)
+        rolled_back_count: int | None = None
         with SQLiteStateStore(":memory:") as store, adapter:
             engine = OptimizationEngine(adapter=adapter, llm=llm, rules=rules, store=store)
             result = engine.run(config)
             _render_run_result(result, console)
             if apply and show_rollback:
-                restored = engine.rollback(result.run_id)
+                rolled_back_count = engine.rollback(result.run_id)
                 console.print(
-                    f"[bold green]Demo rollback complete:[/bold green] restored {restored} item(s) "
-                    f"for run [cyan]{result.run_id}[/cyan]."
+                    f"[bold green]Demo rollback complete:[/bold green] restored "
+                    f"{rolled_back_count} item(s) for run [cyan]{result.run_id}[/cyan]."
                 )
-    except ValueError as exc:
+        if report is not None:
+            report_payload = build_run_report(
+                result,
+                platform=adapter.platform_name,
+                locale=rules.locale_code,
+                rolled_back_count=rolled_back_count,
+            )
+            written_path = write_json_report(report_payload, report)
+            console.print(f"[bold]JSON report written:[/bold] [cyan]{written_path}[/cyan]")
+    except (ValueError, OSError) as exc:
         _exit_with_error(exc)
 
 

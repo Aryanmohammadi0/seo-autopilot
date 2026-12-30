@@ -3,11 +3,18 @@ from __future__ import annotations
 import html
 import json
 import re
+from collections.abc import Callable
 from typing import Any
 
 from openai import OpenAI
 from pydantic import BaseModel, ValidationError
 
+from seo_autopilot.adapters._retry import (
+    RetryPolicy,
+    execute_with_retry,
+    extract_openai_retry_after,
+    is_retryable_openai_error,
+)
 from seo_autopilot.core.interfaces import LocaleRuleSet
 from seo_autopilot.core.models import SEOMetadata, SEOProposal, StoreItem
 from seo_autopilot.locales._common import HTML_TAG_RE
@@ -53,10 +60,16 @@ class OpenAICompatibleLLMProvider:
         temperature: float = 0.3,
         use_json_mode: bool = True,
         client: Any | None = None,
+        retry_policy: RetryPolicy | None = None,
+        sleep: Callable[[float], None] | None = None,
     ) -> None:
         self.model = model
         self.temperature = temperature
         self.use_json_mode = use_json_mode
+        self.retry_policy = (
+            retry_policy if retry_policy is not None else RetryPolicy(max_retries=max_retries)
+        )
+        self._sleep = sleep
         self._client = (
             client
             if client is not None
@@ -64,7 +77,8 @@ class OpenAICompatibleLLMProvider:
                 api_key=api_key,
                 base_url=base_url,
                 timeout=timeout,
-                max_retries=max_retries,
+                # Retries are managed by `execute_with_retry` to avoid nested SDK retries.
+                max_retries=0,
             )
         )
 
@@ -112,7 +126,18 @@ class OpenAICompatibleLLMProvider:
         if self.use_json_mode:
             request_kwargs["response_format"] = {"type": "json_object"}
 
-        response = self._client.chat.completions.create(**request_kwargs)
+        retry_kwargs: dict[str, Any] = {
+            "policy": self.retry_policy,
+            "is_retryable": lambda exc: is_retryable_openai_error(exc, self.retry_policy),
+            "extract_retry_after": extract_openai_retry_after,
+        }
+        if self._sleep is not None:
+            retry_kwargs["sleep"] = self._sleep
+
+        response = execute_with_retry(
+            lambda: self._client.chat.completions.create(**request_kwargs),
+            **retry_kwargs,
+        )
         content = self._extract_content(response)
         return self._parse_proposal(content, current_slug=item.current_seo.slug)
 

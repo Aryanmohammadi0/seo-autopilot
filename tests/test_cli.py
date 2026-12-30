@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 from types import TracebackType
@@ -308,3 +309,100 @@ class TestConfigLoader:
         assert llm.model == "override-model"
         assert llm.use_json_mode is False
         assert db_path == Path("custom.db")
+
+
+class TestJsonReportExport:
+    def test_demo_fa_report_creates_parents_writes_utf8_and_includes_rollback(
+        self,
+        tmp_path: Path,
+    ) -> None:
+        report_path = tmp_path / "reports" / "audit" / "fa_demo.json"
+        result = runner.invoke(
+            cli.app,
+            [
+                "demo",
+                "--locale",
+                "fa",
+                "--apply",
+                "--show-rollback",
+                "--report",
+                str(report_path),
+            ],
+        )
+
+        assert result.exit_code == 0
+        assert report_path.is_file()
+        # No leftover temporary files from atomic write.
+        assert list(report_path.parent.glob("*.tmp")) == []
+
+        raw_text = report_path.read_text(encoding="utf-8")
+        assert "خرید" in raw_text  # ensure_ascii=False preserves readable Persian text
+        assert "OPENAI_API_KEY" not in raw_text
+        assert "WC_CONSUMER_SECRET" not in raw_text
+
+        data = json.loads(raw_text)
+        assert data["schema_version"] == "1.0"
+        assert data["platform"] == "demo"
+        assert data["locale"] == "fa"
+        assert data["dry_run"] is False
+        assert data["summary"]["scanned"] == 3
+        assert data["summary"]["updated"] == 3
+        assert data["rolled_back_count"] == 3
+        assert len(data["diffs"]) == 3
+
+    def test_run_report_with_non_context_manager_adapter_and_no_secrets(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        class _PlainAdapter:
+            platform_name = "woocommerce"
+
+            def __init__(self, item: StoreItem) -> None:
+                self._item = item
+
+            def fetch_items(self, limit: int | None = None) -> list[StoreItem]:
+                return [self._item.model_copy(deep=True)]
+
+            def update_seo(self, item_id: str, metadata: SEOMetadata) -> None:
+                self._item.current_seo = metadata
+
+        monkeypatch.setenv("OPENAI_API_KEY", "sk-super-secret-value")
+        monkeypatch.setenv("WC_CONSUMER_SECRET", "cs-super-secret-value")
+        monkeypatch.setattr(
+            cli,
+            "_build_store_adapter",
+            lambda *_a, **_kw: _PlainAdapter(_sample_item()),
+        )
+        monkeypatch.setattr(cli, "_build_llm_provider", lambda **_kw: _FakeLLM())
+
+        report_path = tmp_path / "run_report.json"
+        db_path = tmp_path / "state.db"
+        result = runner.invoke(
+            cli.app,
+            ["run", "--db", str(db_path), "--report", str(report_path)],
+        )
+
+        assert result.exit_code == 0
+        raw_text = report_path.read_text(encoding="utf-8")
+        assert "sk-super-secret-value" not in raw_text
+        assert "cs-super-secret-value" not in raw_text
+
+        data = json.loads(raw_text)
+        assert data["schema_version"] == "1.0"
+        assert data["platform"] == "woocommerce"
+        assert data["dry_run"] is True
+        assert data["summary"]["scanned"] == 1
+        assert data["summary"]["updated"] == 0
+        assert len(data["diffs"]) == 1
+        assert data["rolled_back_count"] is None
+
+    def test_report_pointing_to_directory_exits_cleanly_without_traceback(
+        self,
+        tmp_path: Path,
+    ) -> None:
+        result = runner.invoke(cli.app, ["demo", "--report", str(tmp_path)])
+
+        assert result.exit_code == 1
+        assert "Error:" in result.output
+        assert "Traceback" not in result.output

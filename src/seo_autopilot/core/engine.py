@@ -104,16 +104,23 @@ class OptimizationEngine:
                         platform=platform,
                         diff=diff,
                         applied=False,
+                        status="dry_run",
                     )
                     result.diffs.append(diff)
                 else:
-                    self.adapter.update_seo(item.external_id, candidate)
-                    self.store.save_snapshot(
+                    snapshot_id = self.store.save_snapshot(
                         run_id=run_id,
                         platform=platform,
                         diff=diff,
-                        applied=True,
+                        applied=False,
+                        status="pending",
                     )
+                    try:
+                        self.adapter.update_seo(item.external_id, candidate)
+                    except Exception:
+                        self.store.mark_failed(snapshot_id)
+                        raise
+                    self.store.mark_applied(snapshot_id)
                     result.updated += 1
                     result.diffs.append(diff)
             except Exception as exc:
@@ -133,7 +140,7 @@ class OptimizationEngine:
             )
 
         restored = 0
-        for snapshot in self.store.get_run_snapshots(run_id):
+        for snapshot in self.store.get_run_snapshots(run_id, include_pending=True):
             self.adapter.update_seo(snapshot.item_id, snapshot.before)
             self.store.mark_rolled_back(run_id, snapshot.item_id)
             restored += 1

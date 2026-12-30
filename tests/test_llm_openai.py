@@ -4,8 +4,11 @@ import json
 from types import SimpleNamespace
 from typing import Any
 
+import httpx
+import openai
 import pytest
 
+from seo_autopilot.adapters import RetryPolicy
 from seo_autopilot.adapters.llm import OpenAICompatibleLLMProvider
 from seo_autopilot.core import (
     LLMProvider,
@@ -25,7 +28,10 @@ class _FakeCompletions:
 
     def create(self, **kwargs: Any) -> Any:
         self.calls.append(kwargs)
-        return self._responses.pop(0)
+        item = self._responses.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        return item
 
 
 class _FakeOpenAIClient:
@@ -261,3 +267,64 @@ class TestOpenAICompatibleLLMProvider:
             snapshots = store.get_run_snapshots(result.run_id)
             assert len(snapshots) == 1
             assert snapshots[0].rationale == "عنوان و توضیحات متا با کلیدواژه اصلی بهینه شد."
+
+    def test_retries_transient_openai_errors_and_respects_retry_after(self) -> None:
+        req = httpx.Request("POST", "https://api.openai.com/v1/chat/completions")
+        rate_limit_resp = httpx.Response(429, headers={"Retry-After": "3"}, request=req)
+        rate_limit_err = openai.RateLimitError(
+            "rate limited",
+            response=rate_limit_resp,
+            body=None,
+        )
+        timeout_err = openai.APITimeoutError(request=req)
+        ok_payload = json.dumps(
+            {
+                "meta_title": "Apple 20W USB-C Power Adapter | Fast Charger",
+                "meta_description": (
+                    "Compact Apple 20W USB-C charger delivering fast everyday power "
+                    "for iPhone 16 devices."
+                ),
+                "focus_keyword": "Apple 20W USB-C",
+                "rationale": "Recovered after transient errors.",
+            }
+        )
+        client = _FakeOpenAIClient([rate_limit_err, timeout_err, _chat_response(ok_payload)])
+        sleeps: list[float] = []
+        provider = OpenAICompatibleLLMProvider(
+            client=client,
+            retry_policy=RetryPolicy(max_retries=3, base_delay=0.5, jitter_ratio=0.0),
+            sleep=sleeps.append,
+        )
+
+        proposal = provider.generate_seo(_make_item(), EnglishLocaleRules())
+
+        assert proposal.rationale == "Recovered after transient errors."
+        assert len(client.completions.calls) == 3
+        assert sleeps == [3.0, 1.0]
+
+    def test_non_transient_openai_4xx_does_not_retry_and_internal_client_disables_sdk_retries(
+        self,
+    ) -> None:
+        req = httpx.Request("POST", "https://api.openai.com/v1/chat/completions")
+        auth_err = openai.AuthenticationError(
+            "bad key",
+            response=httpx.Response(401, request=req),
+            body=None,
+        )
+        client = _FakeOpenAIClient([auth_err])
+        sleeps: list[float] = []
+        provider = OpenAICompatibleLLMProvider(
+            client=client,
+            retry_policy=RetryPolicy(max_retries=3, base_delay=0.5, jitter_ratio=0.0),
+            sleep=sleeps.append,
+        )
+
+        with pytest.raises(openai.AuthenticationError):
+            provider.generate_seo(_make_item(), EnglishLocaleRules())
+
+        assert len(client.completions.calls) == 1
+        assert sleeps == []
+
+        # Default OpenAI client must set max_retries=0 so retries never double.
+        real_provider = OpenAICompatibleLLMProvider(api_key="test-key")
+        assert real_provider._client.max_retries == 0

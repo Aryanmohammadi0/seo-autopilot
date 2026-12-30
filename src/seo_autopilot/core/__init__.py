@@ -7,6 +7,7 @@ from seo_autopilot.core.models import (
     SEOMetadata,
     SEOProposal,
     SnapshotRecord,
+    SnapshotStatus,
     StoreItem,
 )
 
@@ -21,6 +22,7 @@ __all__ = [
     "SEOMetadata",
     "SEOProposal",
     "SnapshotRecord",
+    "SnapshotStatus",
     "StateStore",
     "StoreAdapter",
     "StoreItem",
