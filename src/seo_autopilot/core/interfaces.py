@@ -7,6 +7,7 @@ from seo_autopilot.core.models import (
     SEOMetadata,
     SEOProposal,
     SnapshotRecord,
+    SnapshotStatus,
     StoreItem,
 )
 
@@ -58,10 +59,21 @@ class StateStore(Protocol):
         platform: str,
         diff: SEODiff,
         applied: bool,
-    ) -> None: ...
+        *,
+        status: SnapshotStatus | None = None,
+    ) -> int: ...
+
+    def mark_applied(self, snapshot_id: int) -> None: ...
+
+    def mark_failed(self, snapshot_id: int) -> None: ...
 
     def get_last_applied_at(self, platform: str, item_id: str) -> datetime | None: ...
 
-    def get_run_snapshots(self, run_id: str) -> list[SnapshotRecord]: ...
+    def get_run_snapshots(
+        self,
+        run_id: str,
+        *,
+        include_pending: bool = False,
+    ) -> list[SnapshotRecord]: ...
 
     def mark_rolled_back(self, run_id: str, item_id: str) -> None: ...

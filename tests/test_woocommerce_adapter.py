@@ -7,6 +7,7 @@ from typing import Any
 import httpx
 import pytest
 
+from seo_autopilot.adapters import RetryPolicy
 from seo_autopilot.adapters.stores import WooCommerceAdapter
 from seo_autopilot.core import (
     LocaleRuleSet,
@@ -59,6 +60,8 @@ def _make_adapter(
     locale: str = "en",
     per_page: int = 50,
     base_url: str = _BASE_URL,
+    retry_policy: RetryPolicy | None = None,
+    sleep: Any = None,
 ) -> tuple[WooCommerceAdapter, httpx.Client]:
     client = httpx.Client(transport=httpx.MockTransport(handler))
     adapter = WooCommerceAdapter(
@@ -69,6 +72,8 @@ def _make_adapter(
         seo_plugin=seo_plugin,
         per_page=per_page,
         client=client,
+        retry_policy=retry_policy,
+        sleep=sleep if sleep is not None else (lambda _delay: None),
     )
     return adapter, client
 
@@ -404,6 +409,71 @@ class TestWooCommerceUpdateAndErrors:
                     SEOMetadata(meta_title="Title", meta_description="Description"),
                 )
             assert called is False
+        finally:
+            client.close()
+
+    @pytest.mark.parametrize("status_code", [400, 401, 403, 404, 422])
+    def test_non_transient_4xx_does_not_retry(self, status_code: int) -> None:
+        attempts = 0
+        sleeps: list[float] = []
+
+        def handler(_request: httpx.Request) -> httpx.Response:
+            nonlocal attempts
+            attempts += 1
+            return httpx.Response(status_code, json={"message": "client error"})
+
+        adapter, client = _make_adapter(
+            handler,
+            retry_policy=RetryPolicy(max_retries=3, base_delay=0.5, jitter_ratio=0.0),
+            sleep=sleeps.append,
+        )
+        try:
+            with pytest.raises(httpx.HTTPStatusError):
+                adapter.fetch_items(limit=5)
+            assert attempts == 1
+            assert sleeps == []
+        finally:
+            client.close()
+
+    def test_retries_429_with_retry_after_and_503_timeout_then_succeeds(self) -> None:
+        get_attempts = 0
+        put_attempts = 0
+        sleeps: list[float] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            nonlocal get_attempts, put_attempts
+            if request.method == "GET":
+                get_attempts += 1
+                if get_attempts == 1:
+                    return httpx.Response(429, headers={"Retry-After": "2"}, json={})
+                return httpx.Response(
+                    200,
+                    headers={"X-WP-TotalPages": "1"},
+                    json=[_wc_product(42, slug="item-42")],
+                )
+            put_attempts += 1
+            if put_attempts == 1:
+                return httpx.Response(503, json={"message": "busy"})
+            if put_attempts == 2:
+                raise httpx.ReadTimeout("timeout", request=request)
+            return httpx.Response(200, json={"id": 42})
+
+        adapter, client = _make_adapter(
+            handler,
+            retry_policy=RetryPolicy(max_retries=3, base_delay=1.0, jitter_ratio=0.0),
+            sleep=sleeps.append,
+        )
+        try:
+            items = adapter.fetch_items(limit=5)
+            assert [item.external_id for item in items] == ["42"]
+            assert get_attempts == 2
+
+            adapter.update_seo(
+                "42",
+                SEOMetadata(meta_title="Recovered Title", meta_description="Recovered Description"),
+            )
+            assert put_attempts == 3
+            assert sleeps == [2.0, 1.0, 2.0]
         finally:
             client.close()
 

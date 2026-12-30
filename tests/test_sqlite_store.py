@@ -152,3 +152,138 @@ class TestSQLiteStateStore:
             ).fetchone()
             assert second_row is not None
             assert second_row["rolled_back_at"] == first_rolled_back_at
+
+    def test_two_phase_pending_applied_failed_and_rollback_visibility(self) -> None:
+        with SQLiteStateStore(":memory:") as store:
+            run_id = store.create_run(platform="woocommerce", locale="en", dry_run=False)
+            pending_id = store.save_snapshot(
+                run_id, "woocommerce", _make_diff("in-flight"), applied=False, status="pending"
+            )
+            applied_id = store.save_snapshot(
+                run_id, "woocommerce", _make_diff("ok-item"), applied=False, status="pending"
+            )
+            failed_id = store.save_snapshot(
+                run_id, "woocommerce", _make_diff("failed-item"), applied=False, status="pending"
+            )
+
+            store.mark_applied(applied_id)
+            store.mark_failed(failed_id)
+
+            assert pending_id > 0
+            assert store.get_last_applied_at("woocommerce", "in-flight") is None
+            assert store.get_last_applied_at("woocommerce", "failed-item") is None
+            assert store.get_last_applied_at("woocommerce", "ok-item") is not None
+
+            applied_only = store.get_run_snapshots(run_id, include_pending=False)
+            assert [snap.item_id for snap in applied_only] == ["ok-item"]
+            assert applied_only[0].status == "applied"
+
+            with_pending = store.get_run_snapshots(run_id, include_pending=True)
+            assert [(snap.item_id, snap.status) for snap in with_pending] == [
+                ("in-flight", "pending"),
+                ("ok-item", "applied"),
+            ]
+
+            store.mark_rolled_back(run_id, "in-flight")
+            remaining = store.get_run_snapshots(run_id, include_pending=True)
+            assert [snap.item_id for snap in remaining] == ["ok-item"]
+
+    def test_v01_schema_migrates_idempotently_on_open(self, tmp_path: Path) -> None:
+        db_path = tmp_path / "legacy_v01.sqlite3"
+        diff_applied = _make_diff("item-applied")
+        diff_dry = _make_diff("item-dry")
+        diff_rb = _make_diff("item-rolled-back")
+
+        conn = sqlite3.connect(db_path)
+        with conn:
+            conn.executescript(
+                """
+                CREATE TABLE runs (
+                    id TEXT PRIMARY KEY,
+                    platform TEXT NOT NULL,
+                    locale TEXT NOT NULL,
+                    dry_run INTEGER NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+                CREATE TABLE snapshots (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    run_id TEXT NOT NULL REFERENCES runs(id),
+                    platform TEXT NOT NULL,
+                    item_id TEXT NOT NULL,
+                    url TEXT NOT NULL,
+                    before_json TEXT NOT NULL,
+                    after_json TEXT NOT NULL,
+                    rationale TEXT NOT NULL,
+                    applied INTEGER NOT NULL,
+                    rolled_back_at TEXT NULL,
+                    created_at TEXT NOT NULL
+                );
+                """
+            )
+            conn.execute(
+                "INSERT INTO runs VALUES (?, ?, ?, ?, ?)",
+                ("run-1", "woocommerce", "en", 0, "2026-12-01T00:00:00+00:00"),
+            )
+            conn.executemany(
+                """
+                INSERT INTO snapshots (
+                    run_id, platform, item_id, url, before_json, after_json,
+                    rationale, applied, rolled_back_at, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                [
+                    (
+                        "run-1",
+                        "woocommerce",
+                        "item-applied",
+                        diff_applied.url,
+                        diff_applied.before.model_dump_json(),
+                        diff_applied.after.model_dump_json(),
+                        "r1",
+                        1,
+                        None,
+                        "2026-12-01T00:00:00+00:00",
+                    ),
+                    (
+                        "run-1",
+                        "woocommerce",
+                        "item-dry",
+                        diff_dry.url,
+                        diff_dry.before.model_dump_json(),
+                        diff_dry.after.model_dump_json(),
+                        "r2",
+                        0,
+                        None,
+                        "2026-12-01T00:00:01+00:00",
+                    ),
+                    (
+                        "run-1",
+                        "woocommerce",
+                        "item-rolled-back",
+                        diff_rb.url,
+                        diff_rb.before.model_dump_json(),
+                        diff_rb.after.model_dump_json(),
+                        "r3",
+                        1,
+                        "2026-12-02T00:00:00+00:00",
+                        "2026-12-01T00:00:02+00:00",
+                    ),
+                ],
+            )
+        conn.close()
+
+        # First open triggers migration; second open verifies idempotency.
+        with SQLiteStateStore(db_path) as store:
+            statuses = {
+                row["item_id"]: row["status"]
+                for row in store._conn.execute("SELECT item_id, status FROM snapshots").fetchall()
+            }
+            assert statuses == {
+                "item-applied": "applied",
+                "item-dry": "dry_run",
+                "item-rolled-back": "rolled_back",
+            }
+            assert [s.item_id for s in store.get_run_snapshots("run-1")] == ["item-applied"]
+
+        with SQLiteStateStore(db_path) as reopened:
+            assert [s.item_id for s in reopened.get_run_snapshots("run-1")] == ["item-applied"]

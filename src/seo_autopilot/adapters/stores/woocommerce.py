@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from types import TracebackType
 from typing import Any, Literal
@@ -7,6 +8,12 @@ from urllib.parse import urlparse
 
 import httpx
 
+from seo_autopilot.adapters._retry import (
+    RetryPolicy,
+    execute_with_retry,
+    extract_httpx_retry_after,
+    is_retryable_httpx_error,
+)
 from seo_autopilot.core.models import SEOMetadata, StoreItem
 
 SEOPlugin = Literal["rank_math", "yoast"]
@@ -61,6 +68,8 @@ class WooCommerceAdapter:
         timeout: float = 30.0,
         per_page: int = 50,
         client: httpx.Client | None = None,
+        retry_policy: RetryPolicy | None = None,
+        sleep: Callable[[float], None] | None = None,
     ) -> None:
         cleaned_url = base_url.strip().rstrip("/")
         parsed_url = urlparse(cleaned_url)
@@ -88,6 +97,8 @@ class WooCommerceAdapter:
         self._meta_keys = plugin_keys
         self.status = status.strip() or "publish"
         self.per_page = max(1, min(per_page, 100))
+        self.retry_policy = retry_policy if retry_policy is not None else RetryPolicy()
+        self._sleep = sleep
         self._owns_client = client is None
         self._client = client if client is not None else httpx.Client(timeout=timeout)
 
@@ -110,6 +121,21 @@ class WooCommerceAdapter:
         if self._owns_client:
             self._client.close()
 
+    def _request_with_retry(self, operation: Callable[[], httpx.Response]) -> httpx.Response:
+        def _run() -> httpx.Response:
+            response = operation()
+            response.raise_for_status()
+            return response
+
+        kwargs: dict[str, Any] = {
+            "policy": self.retry_policy,
+            "is_retryable": lambda exc: is_retryable_httpx_error(exc, self.retry_policy),
+            "extract_retry_after": extract_httpx_retry_after,
+        }
+        if self._sleep is not None:
+            kwargs["sleep"] = self._sleep
+        return execute_with_retry(_run, **kwargs)
+
     def fetch_items(self, limit: int | None = 50) -> list[StoreItem]:
         if limit is not None and limit <= 0:
             return []
@@ -120,16 +146,17 @@ class WooCommerceAdapter:
 
         while True:
             page_size = self.per_page if limit is None else min(self.per_page, limit - len(items))
-            response = self._client.get(
-                endpoint,
-                params={
-                    "status": self.status,
-                    "per_page": page_size,
-                    "page": page,
-                },
-                auth=self._auth,
+            response = self._request_with_retry(
+                lambda ps=page_size, pg=page: self._client.get(
+                    endpoint,
+                    params={
+                        "status": self.status,
+                        "per_page": ps,
+                        "page": pg,
+                    },
+                    auth=self._auth,
+                )
             )
-            response.raise_for_status()
 
             raw_products = response.json()
             if not isinstance(raw_products, list) or not raw_products:
@@ -162,12 +189,8 @@ class WooCommerceAdapter:
                 {"key": self._meta_keys.focus_keyword, "value": metadata.focus_keyword or ""},
             ]
         }
-        response = self._client.put(
-            f"{self.base_url}/wp-json/wc/v3/products/{cleaned_id}",
-            json=payload,
-            auth=self._auth,
-        )
-        response.raise_for_status()
+        url = f"{self.base_url}/wp-json/wc/v3/products/{cleaned_id}"
+        self._request_with_retry(lambda: self._client.put(url, json=payload, auth=self._auth))
 
     def _map_product(self, product: dict[str, Any]) -> StoreItem:
         meta_lookup: dict[str, Any] = {}

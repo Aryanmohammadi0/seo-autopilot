@@ -6,7 +6,13 @@ from pathlib import Path
 from types import TracebackType
 from uuid import uuid4
 
-from seo_autopilot.core.models import RunRecord, SEODiff, SEOMetadata, SnapshotRecord
+from seo_autopilot.core.models import (
+    RunRecord,
+    SEODiff,
+    SEOMetadata,
+    SnapshotRecord,
+    SnapshotStatus,
+)
 
 _SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS runs (
@@ -27,6 +33,7 @@ CREATE TABLE IF NOT EXISTS snapshots (
     after_json TEXT NOT NULL,
     rationale TEXT NOT NULL,
     applied INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'applied',
     rolled_back_at TEXT NULL,
     created_at TEXT NOT NULL
 );
@@ -61,10 +68,36 @@ class SQLiteStateStore:
         self._conn = sqlite3.connect(raw_path)
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA foreign_keys = ON;")
+        self._conn.execute("PRAGMA busy_timeout = 5000;")
         if not self._is_memory:
             self._conn.execute("PRAGMA journal_mode = WAL;")
         with self._conn:
             self._conn.executescript(_SCHEMA_SQL)
+        self._ensure_schema_migrations()
+
+    def _ensure_schema_migrations(self) -> None:
+        columns = {
+            row["name"] for row in self._conn.execute("PRAGMA table_info(snapshots);").fetchall()
+        }
+        if "status" not in columns:
+            with self._conn:
+                self._conn.execute(
+                    "ALTER TABLE snapshots ADD COLUMN status TEXT NOT NULL DEFAULT 'applied';"
+                )
+                self._conn.execute(
+                    """
+                    UPDATE snapshots
+                    SET status = 'rolled_back'
+                    WHERE rolled_back_at IS NOT NULL;
+                    """
+                )
+                self._conn.execute(
+                    """
+                    UPDATE snapshots
+                    SET status = 'dry_run'
+                    WHERE applied = 0 AND rolled_back_at IS NULL;
+                    """
+                )
 
     def __enter__(self) -> SQLiteStateStore:
         return self
@@ -118,9 +151,14 @@ class SQLiteStateStore:
         platform: str,
         diff: SEODiff,
         applied: bool,
-    ) -> None:
+        *,
+        status: SnapshotStatus | None = None,
+    ) -> int:
+        resolved_status: SnapshotStatus = (
+            status if status is not None else ("applied" if applied else "dry_run")
+        )
         with self._conn:
-            self._conn.execute(
+            cursor = self._conn.execute(
                 """
                 INSERT INTO snapshots (
                     run_id,
@@ -131,10 +169,11 @@ class SQLiteStateStore:
                     after_json,
                     rationale,
                     applied,
+                    status,
                     rolled_back_at,
                     created_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)
                 """,
                 (
                     run_id,
@@ -145,8 +184,35 @@ class SQLiteStateStore:
                     diff.after.model_dump_json(),
                     diff.rationale,
                     int(applied),
+                    resolved_status,
                     _utc_now_iso(),
                 ),
+            )
+        assert cursor.lastrowid is not None
+        return int(cursor.lastrowid)
+
+    def mark_applied(self, snapshot_id: int) -> None:
+        with self._conn:
+            self._conn.execute(
+                """
+                UPDATE snapshots
+                SET applied = 1, status = 'applied'
+                WHERE id = ?
+                  AND rolled_back_at IS NULL
+                """,
+                (snapshot_id,),
+            )
+
+    def mark_failed(self, snapshot_id: int) -> None:
+        with self._conn:
+            self._conn.execute(
+                """
+                UPDATE snapshots
+                SET applied = 0, status = 'failed'
+                WHERE id = ?
+                  AND status = 'pending'
+                """,
+                (snapshot_id,),
             )
 
     def get_last_applied_at(self, platform: str, item_id: str) -> datetime | None:
@@ -167,9 +233,15 @@ class SQLiteStateStore:
             return None
         return _parse_utc(row["created_at"])
 
-    def get_run_snapshots(self, run_id: str) -> list[SnapshotRecord]:
+    def get_run_snapshots(
+        self,
+        run_id: str,
+        *,
+        include_pending: bool = False,
+    ) -> list[SnapshotRecord]:
+        state_clause = "(applied = 1 OR status = 'pending')" if include_pending else "applied = 1"
         rows = self._conn.execute(
-            """
+            f"""
             SELECT
                 id,
                 run_id,
@@ -180,11 +252,12 @@ class SQLiteStateStore:
                 after_json,
                 rationale,
                 applied,
+                status,
                 rolled_back_at,
                 created_at
             FROM snapshots
             WHERE run_id = ?
-              AND applied = 1
+              AND {state_clause}
               AND rolled_back_at IS NULL
             ORDER BY id ASC
             """,
@@ -201,6 +274,7 @@ class SQLiteStateStore:
                 after=SEOMetadata.model_validate_json(row["after_json"]),
                 rationale=row["rationale"],
                 applied=bool(row["applied"]),
+                status=row["status"],
                 rolled_back_at=(
                     _parse_utc(row["rolled_back_at"]) if row["rolled_back_at"] is not None else None
                 ),
@@ -214,10 +288,10 @@ class SQLiteStateStore:
             self._conn.execute(
                 """
                 UPDATE snapshots
-                SET rolled_back_at = ?
+                SET rolled_back_at = ?, status = 'rolled_back'
                 WHERE run_id = ?
                   AND item_id = ?
-                  AND applied = 1
+                  AND (applied = 1 OR status = 'pending')
                   AND rolled_back_at IS NULL
                 """,
                 (_utc_now_iso(), run_id, item_id),
